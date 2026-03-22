@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ESP32-C3 Block Breaker Preview</title>
+    <style>
+        :root {
+            --bg-color: #0a0a0c;
+            --panel-color: #1a1a1e;
+            --accent-color: #00ffcc;
+            --text-color: #e0e0e0;
+            --oled-bg: #000000;
+            --oled-fg: #ffffff;
+            --shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+        }
+
+        body {
+            background-color: var(--bg-color);
+            color: var(--text-color);
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            margin: 0;
+            overflow: hidden;
+        }
+
+        .container {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 2rem;
+            animation: fadeIn 1s ease-out;
+        }
+
+        h1 {
+            font-weight: 300;
+            letter-spacing: 2px;
+            margin-bottom: 0.5rem;
+            background: linear-gradient(90deg, #fff, #00ffcc);
+            -webkit-background-clip: text;
+            background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+
+        .device-frame {
+            background: var(--panel-color);
+            padding: 40px;
+            border-radius: 30px;
+            box-shadow: var(--shadow), inset 0 2px 5px rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            position: relative;
+        }
+
+        .screen-container {
+            width: 512px;
+            height: 256px;
+            background: var(--oled-bg);
+            border: 8px solid #2a2a30;
+            border-radius: 10px;
+            overflow: hidden;
+            position: relative;
+            box-shadow: inset 0 0 20px rgba(0, 0, 0, 1);
+        }
+
+        canvas {
+            width: 512px;
+            height: 256px;
+        }
+
+        .controls {
+            margin-top: 1rem;
+            display: flex;
+            gap: 2rem;
+            color: #888;
+            font-size: 0.9rem;
+        }
+
+        .key-hint {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+        }
+
+        kbd {
+            background: #333;
+            padding: 2px 6px;
+            border-radius: 4px;
+            color: #fff;
+            font-family: monospace;
+            border-bottom: 2px solid #000;
+        }
+
+        .status-bar {
+            position: absolute;
+            top: -25px;
+            left: 0;
+            right: 0;
+            display: flex;
+            justify-content: space-between;
+            font-size: 12px;
+            color: #555;
+            text-transform: uppercase;
+        }
+
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(20px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        .btn-start {
+            margin-top: 1rem;
+            padding: 10px 20px;
+            background: var(--accent-color);
+            border: none;
+            border-radius: 5px;
+            color: #000;
+            font-weight: bold;
+            cursor: pointer;
+            transition: all 0.2s;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+        }
+
+        .btn-start:hover {
+            transform: scale(1.05);
+            box-shadow: 0 0 15px var(--accent-color);
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div class="header">
+        <h1>BLOCK BREAKER ESP32-C3</h1>
+    </div>
+
+    <div class="device-frame">
+        <div class="status-bar">
+            <span>ESP32-C3 DevKit (Web Preview)</span>
+        </div>
+        <div class="screen-container">
+            <canvas id="gameCanvas" width="512" height="256"></canvas>
+        </div>
+        
+        <div style="position: absolute; right: -60px; top: 50%; transform: translateY(-50%); width: 40px; height: 40px; background: #333; border-radius: 50%; border: 4px solid #444; box-shadow: 5px 5px 15px rgba(0,0,0,0.5);">
+            <div id="knob" style="width: 4px; height: 10px; background: #555; position: absolute; top: 5px; left: 18px; transform-origin: center 15px;"></div>
+        </div>
+    </div>
+
+    <div class="controls">
+        <div class="key-hint">
+            <kbd>←</kbd> <kbd>→</kbd> Move Paddle
+        </div>
+        <div class="key-hint">
+            <kbd>SPACE</kbd> or <kbd>ENTER</kbd> Start Game
+        </div>
+    </div>
+
+    <button class="btn-start" id="startBtn">PLAY NOW</button>
+</div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const startBtn = document.getElementById('startBtn');
+    const knob = document.getElementById('knob');
+
+    // LOGICAL resolution (ESP32)
+    const WORLD_W = 128;
+    const WORLD_H = 64;
+    const SCALE = 4; // Scale logical pixels to physical canvas size
+
+    const paddleW = 24;
+    const paddleH = 4;
+    const ballSize = 2; // radius
+    const ROWS = 3;
+    const COLS = 8;
+
+    // Game State
+    let paddleX = 52;
+    let ballX = 64, ballY = 40;
+    let ballDX = 1.0, ballDY = -1.0;
+    let gameStarted = false;
+    let score = 0;
+    let highScore = 0;
+    let bricks = [];
+    let encoderCount = 0;
+    let knobRotation = 0;
+
+    let keys = {};
+    window.addEventListener('keydown', e => keys[e.code] = true);
+    window.addEventListener('keyup', e => keys[e.code] = false);
+
+    let audioCtx = null;
+    function initAudio() {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    }
+
+    function playSfx(freq, ms) {
+        if (!audioCtx) return;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'square';
+        osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+        gain.gain.setValueAtTime(0.05, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + ms/1000);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + ms/1000);
+    }
+
+    function initBricks() {
+        bricks = [];
+        for(let i=0; i<ROWS; i++) {
+            bricks[i] = [];
+            for(let j=0; j<COLS; j++) bricks[i][j] = true;
+        }
+    }
+
+    function resetGame() {
+        gameStarted = true;
+        ballX = 64; ballY = 50;
+        ballDX = 0.8 + Math.random() * 0.4;
+        ballDY = -1.0;
+        score = 0;
+        encoderCount = 0;
+        initBricks();
+    }
+
+    function update() {
+        if (!gameStarted) {
+            if (keys['Space'] || keys['Enter']) { initAudio(); resetGame(); }
+            return;
+        }
+
+        let moved = false;
+        if (keys['ArrowLeft']) { encoderCount -= 1; moved = true; }
+        if (keys['ArrowRight']) { encoderCount += 1; moved = true; }
+
+        if (encoderCount < -25) encoderCount = -25;
+        if (encoderCount > 25) encoderCount = 25;
+
+        if (moved) {
+            knobRotation = encoderCount * 14.4;
+            knob.style.transform = `rotate(${knobRotation}deg)`;
+        }
+
+        paddleX = 52 + (encoderCount * 2);
+        if(paddleX < 1) paddleX = 1;
+        if(paddleX > WORLD_W - paddleW - 1) paddleX = WORLD_W - paddleW - 1;
+
+        ballX += ballDX;
+        ballY += ballDY;
+
+        if(ballX <= 2 || ballX >= WORLD_W - 2) { ballDX *= -1; playSfx(400, 10); }
+        if(ballY <= 2) { ballDY *= -1; playSfx(400, 10); }
+
+        if(ballY >= 58 && ballX >= paddleX && ballX <= paddleX + paddleW) {
+            ballDY *= -1;
+            ballY = 57;
+            let hitPos = (ballX - (paddleX + paddleW/2.0)) / (paddleW/2.0);
+            ballDX = hitPos * 1.5;
+            playSfx(600, 20);
+        }
+
+        let row = Math.floor((ballY - 7) / 6);
+        let col = Math.floor((ballX - 4) / 15);
+        if(row >= 0 && row < ROWS && col >= 0 && col < COLS) {
+            if(bricks[row] && bricks[row][col]) {
+                bricks[row][col] = false;
+                ballDY *= -1;
+                score += 10;
+                if(score > highScore) highScore = score;
+                playSfx(1200, 20);
+                if (bricks.every(r => r.every(b => !b))) { gameStarted = false; initBricks(); }
+            }
+        }
+
+        if(ballY > WORLD_H) { gameStarted = false; encoderCount = 0; }
+    }
+
+    function draw() {
+        ctx.fillStyle = '#000';
+        ctx.fillRect(0, 0, 512, 256);
+
+        // Draw LOGICAL pixels (scaled up manually to avoid browser blur)
+        function drawPixelRect(lx, ly, lw, lh) {
+            ctx.fillRect(Math.floor(lx * SCALE), Math.floor(ly * SCALE), Math.floor(lw * SCALE), Math.floor(lh * SCALE));
+        }
+
+        ctx.fillStyle = '#fff';
+        
+        // Paddle
+        drawPixelRect(paddleX, 58, paddleW, paddleH);
+
+        // Ball
+        drawPixelRect(ballX - 1, ballY - 1, 2, 2);
+
+        // Bricks
+        for(let i=0; i<ROWS; i++) {
+            for(let j=0; j<COLS; j++) {
+                if(bricks[i][j]) drawPixelRect(j * 15 + 4, i * 6 + 7, 12, 4);
+            }
+        }
+
+        // Framework border
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(0, 0, 512, 256);
+
+        // TEXT - Draw at NATIVE resolution for sharpness
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold 16px "Inter", sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText(`SCORE: ${score}`, 20, 25);
+        ctx.textAlign = 'right';
+        ctx.fillText(`HIGH: ${highScore}`, 492, 25);
+
+        if(!gameStarted) {
+            ctx.textAlign = 'center';
+            ctx.font = 'bold 32px "Inter", sans-serif';
+            ctx.fillText("BLOCK BREAKER", 256, 110);
+            ctx.font = '18px "Inter", sans-serif';
+            ctx.fillStyle = '#00ffcc';
+            ctx.fillText("> PRESS SPACE TO START <", 256, 160);
+        }
+    }
+
+    function loop() {
+        update();
+        draw();
+        requestAnimationFrame(loop);
+    }
+
+    startBtn.onclick = () => { initAudio(); if (!gameStarted) resetGame(); };
+    initBricks();
+    loop();
+</script>
+
+</body>
+</html>
